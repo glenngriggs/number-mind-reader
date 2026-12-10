@@ -10,15 +10,15 @@ It's based on the [Mind Reader](https://github.com/mitmedialab/MindReader) game 
 
 Each round the computer locks in a guess before you pick. If it's right it gets a point, and if it's wrong you get a point. Since it's only right about one time in `n` by luck, the two of you have different targets: in 1 to 10 the computer needs 5 and you need 42. The targets are worked out so that picking at random gives you about a 50/50 chance of winning.
 
-The guess comes from a bunch of small predictors running side by side:
+The guess comes from a bunch of predictors running side by side:
 
-- which picks you favor, over the whole game and lately
-- short patterns in your picks
-- how far you jump from one pick to the next
-- how you react after the computer catches you, or after seeing its last guess
-- picks you haven't made in a while
+- a model of your habits that learns as you play, like avoiding repeats, moving up or down by one, staying close to your last pick, or steering clear of the computer's last guess. It also notices if you like even or odd numbers, high or low ones, or the ends of the board, but it doesn't assume anything about that until you show it
+- which picks you favor, and how far you tend to jump, over the whole game and lately
+- short patterns in your picks, and loops you keep coming back to even if you slip now and then
+- what you do after the computer catches you or misses, and how you react to its last guess
+- picks you haven't made in a while, and the ones you've used least
 
-Every predictor is scored on how well it did on recent rounds, and the better ones get more say in the next guess.
+Each predictor has a weight. After every round, the ones that saw your pick coming gain weight and the rest lose some, and when a few of them agree their votes add up. The habit model starts out with the most say, but if one predictor is clearly reading you better than the combined guess, the computer switches to it within a few rounds.
 
 ## Layout
 
