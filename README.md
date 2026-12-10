@@ -8,7 +8,7 @@ It's based on the [Mind Reader](https://github.com/mitmedialab/MindReader) game 
 
 ## How it works
 
-Each round the computer locks in a guess before you pick. If it's right it gets `n - 1` points (where `n` is the number of options), and if it's wrong you get 1 point. That way random guessing is an even match no matter how many options there are.
+Each round the computer locks in a guess before you pick. If it's right it gets a point, and if it's wrong you get a point. Since it's only right about one time in `n` by luck, the two of you have different targets: in 1 to 10 the computer needs 5 and you need 42. The targets are worked out so that picking at random gives you about a 50/50 chance of winning.
 
 The guess comes from a bunch of small predictors running side by side:
 

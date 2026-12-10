@@ -7,16 +7,21 @@ pub const MAX_CHOICES: u8 = 100;
 
 /// Time the player gets for each pick, in milliseconds.
 const TURN_MS: u32 = 5_000;
+/// Big boards take longer to scan, so they get a bit more time.
+const LONG_TURN_MS: u32 = 8_000;
 
-/// Scoring for a game with a given number of choices.
+/// Targets for a game with a given number of choices.
 ///
-/// With `n` choices a random guesser is right one time in `n`. The computer
-/// gets `n - 1` points for a correct guess and the player gets 1 point for
-/// every miss, so pure chance is an even match whatever `n` is.
+/// The computer scores a point for each correct guess and the player scores a
+/// point for each miss. A random guesser is right one time in `n`, so the two
+/// sides need very different targets. The computer's target keeps games at
+/// around 50 rounds, and the player's target is then chosen so that a player
+/// picking at random has as close to a 50/50 chance of winning as possible.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rules {
     choices: u8,
-    target: u32,
+    computer_target: u32,
+    player_target: u32,
 }
 
 impl Rules {
@@ -24,14 +29,12 @@ impl Rules {
         if !(MIN_CHOICES..=MAX_CHOICES).contains(&choices) {
             return Err(GameError::ChoicesOutOfRange(choices));
         }
-        let per_hit = u32::from(choices) - 1;
-        // A random guesser lands about one hit every `n` rounds. Asking for
-        // ceil(50 / n) hits keeps a game at roughly 50 rounds, like the
-        // two-choice original. With 50 or more choices a single hit wins.
-        let hits_needed = 50u32.div_ceil(u32::from(choices));
+        let computer_target = 50u32.div_ceil(u32::from(choices));
+        let chance = 1.0 / f64::from(choices);
         Ok(Self {
             choices,
-            target: hits_needed * per_hit,
+            computer_target,
+            player_target: fair_player_target(computer_target, chance),
         })
     }
 
@@ -39,19 +42,67 @@ impl Rules {
         self.choices
     }
 
-    /// Points needed to win.
-    pub fn target(&self) -> u32 {
-        self.target
+    /// Correct guesses the computer needs to win.
+    pub fn computer_target(&self) -> u32 {
+        self.computer_target
     }
 
-    /// Points the computer gets for a correct guess.
-    pub fn points_per_hit(&self) -> u32 {
-        u32::from(self.choices) - 1
+    /// Misses the player needs to win.
+    pub fn player_target(&self) -> u32 {
+        self.player_target
+    }
+
+    pub fn turn_ms(&self) -> u32 {
+        if self.choices > 20 {
+            LONG_TURN_MS
+        } else {
+            TURN_MS
+        }
     }
 
     pub fn turn_seconds(&self) -> u32 {
-        TURN_MS / 1_000
+        self.turn_ms() / 1_000
     }
+
+    /// Chance that the computer wins if it guesses at random.
+    pub fn computer_win_chance(&self) -> f64 {
+        computer_win_chance(
+            self.computer_target,
+            self.player_target,
+            1.0 / f64::from(self.choices),
+        )
+    }
+}
+
+/// Probability of `hits` successes coming before `misses` failures when each
+/// round succeeds with probability `p`. That's the chance of at least `hits`
+/// successes in `hits + misses - 1` rounds.
+fn computer_win_chance(hits: u32, misses: u32, p: f64) -> f64 {
+    let rounds = hits + misses - 1;
+    // Sum P(X = i) for i < hits and take the complement.
+    let mut term = (1.0 - p).powi(rounds as i32);
+    let mut below = 0.0;
+    for i in 0..hits {
+        below += term;
+        term *= f64::from(rounds - i) / f64::from(i + 1) * p / (1.0 - p);
+    }
+    (1.0 - below).clamp(0.0, 1.0)
+}
+
+/// The player target that makes chance play closest to an even game.
+fn fair_player_target(hits: u32, p: f64) -> u32 {
+    let mut best = (1, f64::INFINITY);
+    for misses in 1..=2_000 {
+        let chance = computer_win_chance(hits, misses, p);
+        let gap = (chance - 0.5).abs();
+        if gap < best.1 {
+            best = (misses, gap);
+        }
+        if chance > 0.5 {
+            break;
+        }
+    }
+    best.0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,11 +128,9 @@ pub enum Turn {
 }
 
 impl Turn {
-    pub fn computer_scored(self) -> bool {
-        match self {
-            Turn::Picked { pick, guess } => pick == guess,
-            Turn::TimedOut => true,
-        }
+    /// Whether the computer guessed this pick.
+    pub fn is_hit(self) -> bool {
+        matches!(self, Turn::Picked { pick, guess } if pick == guess)
     }
 }
 
@@ -128,7 +177,7 @@ impl Game {
             reader: MindReader::new(choices, seed),
             player_points: 0,
             computer_points: 0,
-            time_left_ms: TURN_MS,
+            time_left_ms: rules.turn_ms(),
             status: Status::Ready,
             turns: Vec::new(),
         })
@@ -142,10 +191,12 @@ impl Game {
         self.status
     }
 
+    /// Misses so far, minus a point for each timeout.
     pub fn player_points(&self) -> u32 {
         self.player_points
     }
 
+    /// Correct guesses so far.
     pub fn computer_points(&self) -> u32 {
         self.computer_points
     }
@@ -198,7 +249,8 @@ impl Game {
     }
 
     /// Runs the turn clock forward. The clock only runs once the first pick
-    /// has been made. Returns the turn if the player ran out of time.
+    /// has been made. Running out of time costs the player a point. Returns
+    /// the turn if that happened.
     pub fn advance(&mut self, elapsed_ms: u32) -> Option<Turn> {
         if self.status != Status::Playing {
             return None;
@@ -212,16 +264,16 @@ impl Game {
     }
 
     fn finish_turn(&mut self, turn: Turn) {
-        if turn.computer_scored() {
-            self.computer_points += self.rules.points_per_hit();
-        } else {
-            self.player_points += 1;
+        match turn {
+            Turn::TimedOut => self.player_points = self.player_points.saturating_sub(1),
+            turn if turn.is_hit() => self.computer_points += 1,
+            _ => self.player_points += 1,
         }
         self.turns.push(turn);
-        self.time_left_ms = TURN_MS;
-        self.status = if self.player_points >= self.rules.target() {
+        self.time_left_ms = self.rules.turn_ms();
+        self.status = if self.player_points >= self.rules.player_target() {
             Status::PlayerWon
-        } else if self.computer_points >= self.rules.target() {
+        } else if self.computer_points >= self.rules.computer_target() {
             Status::ComputerWon
         } else {
             Status::Playing
@@ -234,17 +286,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rules_scale_with_choices() {
-        let two = Rules::new(2).unwrap();
-        assert_eq!((two.points_per_hit(), two.target()), (1, 25));
-        let ten = Rules::new(10).unwrap();
-        assert_eq!((ten.points_per_hit(), ten.target()), (9, 45));
-        let twenty = Rules::new(20).unwrap();
-        assert_eq!((twenty.points_per_hit(), twenty.target()), (19, 57));
-        let hundred = Rules::new(100).unwrap();
-        assert_eq!((hundred.points_per_hit(), hundred.target()), (99, 99));
+    fn targets() {
+        let target = |n| {
+            let r = Rules::new(n).unwrap();
+            (r.computer_target(), r.player_target())
+        };
+        assert_eq!(target(2), (25, 25));
+        assert_eq!(target(10).0, 5);
+        assert_eq!(target(100), (1, 69));
         assert_eq!(Rules::new(1), Err(GameError::ChoicesOutOfRange(1)));
         assert_eq!(Rules::new(101), Err(GameError::ChoicesOutOfRange(101)));
+    }
+
+    #[test]
+    fn random_play_is_an_even_match() {
+        for n in MIN_CHOICES..=MAX_CHOICES {
+            let chance = Rules::new(n).unwrap().computer_win_chance();
+            assert!((0.45..=0.55).contains(&chance), "{n} choices: {chance}");
+        }
+    }
+
+    #[test]
+    fn win_chance_matches_simple_cases() {
+        // One hit needed, one miss needed: whoever goes first wins.
+        assert!((computer_win_chance(1, 1, 0.3) - 0.3).abs() < 1e-12);
+        // One hit before two misses: hit now, or miss then hit.
+        assert!((computer_win_chance(1, 2, 0.5) - 0.75).abs() < 1e-12);
     }
 
     #[test]
@@ -262,7 +329,7 @@ mod tests {
             panic!("expected a pick");
         };
         if pick == guess {
-            assert_eq!((game.computer_points(), game.player_points()), (9, 0));
+            assert_eq!((game.computer_points(), game.player_points()), (1, 0));
         } else {
             assert_eq!((game.computer_points(), game.player_points()), (0, 1));
         }
@@ -273,14 +340,21 @@ mod tests {
         let mut game = Game::new(5, 0).unwrap();
         assert_eq!(game.advance(60_000), None);
         game.play(1).unwrap();
-        let before = game.computer_points();
+        let (you, computer) = (game.player_points(), game.computer_points());
         assert_eq!(game.advance(1_200), None);
         assert_eq!(game.seconds_left(), 4);
         assert_eq!(game.advance(TURN_MS - 1_201), None);
         assert_eq!(game.seconds_left(), 1);
         assert_eq!(game.advance(1), Some(Turn::TimedOut));
-        assert_eq!(game.computer_points(), before + 4);
+        assert_eq!(game.player_points(), you.saturating_sub(1));
+        assert_eq!(game.computer_points(), computer);
         assert_eq!(game.seconds_left(), 5);
+    }
+
+    #[test]
+    fn big_boards_get_more_time() {
+        assert_eq!(Rules::new(20).unwrap().turn_seconds(), 5);
+        assert_eq!(Rules::new(26).unwrap().turn_seconds(), 8);
     }
 
     #[test]
@@ -291,6 +365,6 @@ mod tests {
         }
         assert_eq!(game.status(), Status::ComputerWon);
         assert_eq!(game.play(1), Err(GameError::GameOver));
-        assert_eq!(game.advance(TURN_MS), None);
+        assert_eq!(game.advance(LONG_TURN_MS), None);
     }
 }

@@ -60,7 +60,7 @@ impl View {
             View::Steps | View::Reactions => h.last_pick()?,
             View::GuessOffsets => h.last_guess()?,
         };
-        Some((base + value) % h.choices())
+        Some(((u16::from(base) + u16::from(value)) % u16::from(h.choices())) as u8)
     }
 }
 
@@ -125,17 +125,28 @@ impl Expert for ContextModel {
         let subject = match (self.view, self.order) {
             (View::Picks, 0) => "Favorite picks",
             (View::Picks, _) => "Pick patterns",
-            (View::Steps, 0) => "Favorite jumps",
-            (View::Steps, _) => "Jump patterns",
+            (View::Steps, 0) => "How far you move",
+            (View::Steps, _) => "Movement patterns",
             (View::Reactions, _) => "How you react to hits and misses",
             (View::GuessOffsets, _) => "How you react to the computer's guess",
         };
+        let plural = |k: usize, word: &str| {
+            if k == 1 {
+                format!("last {word}")
+            } else {
+                format!("last {k} {word}s")
+            }
+        };
         let mut details = Vec::new();
         if self.order > 0 {
-            details.push(format!("{} back", self.order));
+            let unit = match self.view {
+                View::Picks | View::Steps => "pick",
+                View::Reactions | View::GuessOffsets => "round",
+            };
+            details.push(plural(self.order, unit));
         }
         if let Some(w) = self.window {
-            details.push(format!("last {w} rounds"));
+            details.push(plural(w, "round"));
         }
         if details.is_empty() {
             subject.to_string()

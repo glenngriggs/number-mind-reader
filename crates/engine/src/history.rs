@@ -72,7 +72,8 @@ impl History {
     }
 
     fn offset(&self, from: u8, to: u8) -> u8 {
-        (to + self.choices - from) % self.choices
+        let n = u16::from(self.choices);
+        ((u16::from(to) + n - u16::from(from)) % n) as u8
     }
 }
 
