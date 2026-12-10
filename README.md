@@ -25,7 +25,7 @@ Every predictor is scored on how well it did on recent rounds, and the better on
 ```
 crates/engine   the predictor and game rules (plain Rust, no dependencies)
 crates/web      the browser front end, compiled to WebAssembly
-site            index.html and style.css
+site            index.html and style.css (the build copies these into dist/)
 ```
 
 ## Running it locally
@@ -36,7 +36,7 @@ You need Rust, the `wasm32-unknown-unknown` target, and a `wasm-bindgen` CLI tha
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.130 --locked
 ./scripts/build.sh
-python3 -m http.server -d site
+python3 -m http.server -d dist
 ```
 
 Then open http://localhost:8000.

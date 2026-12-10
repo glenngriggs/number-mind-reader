@@ -12,7 +12,10 @@
   <link rel="stylesheet" href="style.css">
   <script type="module">
     import init from "./pkg/mind_reader_web.js";
-    init();
+    init().catch(() => {
+      document.getElementById("last").textContent =
+        "The game didn't load. Try refreshing the page.";
+    });
   </script>
 </head>
 <body>
