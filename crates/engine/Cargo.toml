@@ -1,0 +1,9 @@
+[package]
+name = "mind-reader"
+description = "Predicts the next number a person will pick."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
