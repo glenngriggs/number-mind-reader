@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Number Mind Reader</title>
+  <meta name="description" content="Pick numbers and try not to be predictable. The computer is trying to guess what you'll pick next.">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Lato:wght@300&family=Roboto:wght@400;500&display=swap">
+  <link rel="stylesheet" href="style.css">
+  <script type="module">
+    import init from "./pkg/mind_reader_web.js";
+    init();
+  </script>
+</head>
+<body>
+  <div class="corner">
+    <label for="mode">Mode</label>
+    <select id="mode">
+      <option value="10" selected>1 to 10</option>
+      <option value="left-right">Left or right</option>
+      <option value="3">1 to 3</option>
+      <option value="5">1 to 5</option>
+      <option value="20">1 to 20</option>
+      <option value="100">1 to 100</option>
+      <option value="letters">A to Z</option>
+    </select>
+  </div>
+
+  <header>
+    <h1>The Number Mind Reader</h1>
+    <p class="tagline">Pick numbers the computer can't predict</p>
+  </header>
+
+  <main>
+    <section class="game">
+      <svg id="board" class="board" viewBox="-60 -60 120 120" role="img" aria-label="Score">
+        <circle class="track" r="50"></circle>
+        <circle id="ring-you" class="ring you" r="50" pathLength="100" transform="rotate(-90)"></circle>
+        <circle id="ring-computer" class="ring computer" r="50" pathLength="100" transform="rotate(-90)"></circle>
+        <text id="clock" class="clock" y="6">5</text>
+        <text id="clock-label" class="clock-label" y="20">seconds</text>
+      </svg>
+
+      <p class="scores">
+        <span class="you">You <strong id="score-you">0</strong></span>
+        <span class="computer">Computer <strong id="score-computer">0</strong></span>
+      </p>
+      <p class="goal">First to <span id="target">45</span> points</p>
+
+      <div id="pad" class="pad"></div>
+
+      <p id="last" class="last">Loading...</p>
+      <button id="restart" class="restart" type="button">Restart</button>
+      <p id="stats" class="stats"></p>
+
+      <div id="history" class="history" hidden>
+        <table>
+          <thead>
+            <tr><th>Round</th><th>You picked</th><th>Computer guessed</th></tr>
+          </thead>
+          <tbody id="history-rows"></tbody>
+        </table>
+      </div>
+
+      <noscript><p>This game needs JavaScript and WebAssembly turned on.</p></noscript>
+    </section>
+
+    <section class="about">
+      <h2>Rules</h2>
+      <ul>
+        <li id="rule-pick">Each round, pick a number from 1 to 10. Click it, or type it on your keyboard (0 is 10).</li>
+        <li>The computer locks in its guess before you pick. You only see it afterwards.</li>
+        <li>If the computer guessed right, it gets <span id="rule-per-hit">9 points</span>. If it guessed wrong, you get 1 point.</li>
+        <li>First to <span id="rule-target">45</span> points wins. You can see every guess the computer made in the table under the game.</li>
+        <li>You have 5 seconds for each pick. If you run out of time, the computer gets the points.</li>
+      </ul>
+      <p>The points are balanced so that random guessing is an even match. If you're winning, you're being unpredictable. In 1 to 100, one correct guess is enough for the computer to win.</p>
+
+      <h2>How it works</h2>
+      <p>
+        This is based on the <a href="https://github.com/mitmedialab/MindReader">Mind Reader game</a>
+        by Guy Satat and Ramesh Raskar at the MIT Media Lab. Their version has two choices, left and right.
+        This one uses numbers from 1 to 10. There are a few other modes in the menu at the top, from
+        plain left or right up to 1 to 100 and the alphabet.
+      </p>
+      <p>
+        The idea goes back to Claude Shannon's mind-reading machine from 1953 and David Hagelbarger's SEER.
+        Both played a simple guessing game against people and won more often than they should have,
+        because people are bad at being random.
+      </p>
+      <p>
+        The computer runs a bunch of small predictors at once. Some keep track of the numbers you like.
+        Some look for short sequences you repeat, or how far you tend to jump from one number to the next.
+        Some watch how you react after it catches you. Every round, the ones that have been right lately get
+        more say in the next guess.
+      </p>
+      <p>
+        A common habit is to avoid repeats and spread your picks out evenly. That feels random, but it isn't,
+        and the computer will pick up on it.
+      </p>
+    </section>
+  </main>
+
+  <footer>
+    <p>Written in Rust. <a href="https://github.com/glenngriggs/number-mind-reader">Source on GitHub</a>.</p>
+  </footer>
+</body>
+</html>

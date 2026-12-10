@@ -1,0 +1,31 @@
+[package]
+name = "mind-reader-web"
+description = "Browser front end for the number mind reader."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+mind-reader = { path = "../engine" }
+# Pinned exactly so the wasm-bindgen CLI used in CI always matches.
+wasm-bindgen = "=0.2.130"
+js-sys = "0.3.107"
+
+[dependencies.web-sys]
+version = "0.3.107"
+features = [
+  "Document",
+  "DomTokenList",
+  "Element",
+  "Event",
+  "EventTarget",
+  "HtmlElement",
+  "HtmlSelectElement",
+  "KeyboardEvent",
+  "Window",
+]
