@@ -7,8 +7,14 @@
 //!   cargo run --release -p bench                  # all modes
 //!   cargo run --release -p bench -- --mode 10     # one mode
 //!   cargo run --release -p bench -- --games 500   # more games per player
+//!
+//! With `--data <file>` (repeatable) it instead replays recorded human
+//! sequences against the predictor; see `replay.rs` for the file format.
+//!
+//!   cargo run --release -p bench -- --data humans.txt
 
 mod players;
+mod replay;
 
 use std::time::Instant;
 
@@ -22,12 +28,14 @@ const MAX_ROUNDS: usize = 1_000;
 struct Options {
     games: usize,
     modes: Vec<u8>,
+    data: Vec<String>,
 }
 
 fn parse_args() -> Options {
     let mut options = Options {
         games: 200,
         modes: MODES.to_vec(),
+        data: Vec::new(),
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -35,6 +43,7 @@ fn parse_args() -> Options {
         match arg.as_str() {
             "--games" => options.games = value.parse().expect("--games takes a number"),
             "--mode" => options.modes = vec![value.parse().expect("--mode takes a number")],
+            "--data" => options.data.push(value),
             _ => panic!("unknown argument {arg}"),
         }
     }
@@ -76,6 +85,10 @@ fn play(n: u8, factory: players::Factory, seed: u64) -> (usize, usize, bool) {
 
 fn main() {
     let options = parse_args();
+    if !options.data.is_empty() {
+        replay::run(&options.data);
+        return;
+    }
     let started = Instant::now();
     let mut total_rounds = 0;
     let mut scores = Vec::new();
