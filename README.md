@@ -12,13 +12,13 @@ Each round the computer locks in a guess before you pick. If it's right it gets 
 
 The guess comes from a bunch of predictors running side by side:
 
-- a model of your habits that learns as you play, like avoiding repeats, moving up or down by one, staying close to your last pick, or steering clear of the computer's last guess. It also notices if you like even or odd numbers, high or low ones, or the ends of the board, but it doesn't assume anything about that until you show it
+- a model of your habits that learns as you play, like avoiding repeats, moving up or down by one, keeping a run going (2, 4, 6...), jumping to the mirror number at the other end, staying close to your last pick, or steering clear of the computer's last guess. It also notices if you like even or odd numbers, high or low ones, or the ends of the board, but it doesn't assume anything about that until you show it
 - which picks you favor, and how far you tend to jump, over the whole game and lately
 - short patterns in your picks, and loops you keep coming back to even if you slip now and then
 - what you do after the computer catches you or misses, and how you react to its last guess
-- picks you haven't made in a while, and the ones you've used least
+- picks you haven't made in a while, the ones you've used least, and how far back into your recent picks you tend to go
 
-Each predictor has a weight. After every round, the ones that saw your pick coming gain weight and the rest lose some, and when a few of them agree their votes add up. The habit model starts out with the most say, but if one predictor is clearly reading you better than the combined guess, the computer switches to it within a few rounds.
+Each predictor has a weight. After every round, the ones that saw your pick coming gain weight and the rest lose some, and when a few of them agree their votes add up. It also keeps a small tally of any picks you lean towards that none of the predictors explain. The habit model starts out with the most say, but if one predictor is clearly reading you better than the combined guess, the computer switches to it within a few rounds.
 
 ## Layout
 

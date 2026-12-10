@@ -3,9 +3,10 @@
 //! [`Habits`] is a conditional logit (softmax) choice model, the standard
 //! tool for modelling how people choose between options. Every option gets a
 //! handful of features describing it in the current situation ("it was the
-//! last pick", "it is one above the last pick", "it hasn't been picked in a
-//! while", "it is what the computer just guessed", ...). The chance of each
-//! option is proportional to `exp(weights · features)`.
+//! last pick", "it is one above the last pick", "it carries on the last
+//! move", "it hasn't been picked in a while", "it is what the computer just
+//! guessed", ...). The chance of each option is proportional to
+//! `exp(weights · features)`.
 //!
 //! Because the weights are shared by every option, the model needs only a
 //! few rounds to learn a habit such as "never repeats" or "usually moves one
@@ -22,6 +23,7 @@
 
 use crate::experts::Expert;
 use crate::history::History;
+use crate::linalg::solve;
 
 /// What the model knows about one option in the current situation.
 ///
@@ -58,6 +60,11 @@ enum Feature {
     /// Whether the option is on the same side of the middle as the last pick
     /// (positive) or the other side (negative), stronger further out.
     Side,
+    /// The option is the last pick reflected about the middle of the board,
+    /// as in 3 then 8 on a board of ten.
+    Mirror,
+    /// Moving to the option repeats the last move, as in 2, 4, 6.
+    SameStep,
     /// The option's letter is the key to the right of the last letter.
     KeyRight,
     /// The option's letter is the key to the left of the last letter.
@@ -75,13 +82,28 @@ type Matrix = [[f64; FEATURES]; FEATURES];
 /// picks, and tend to stay near their last pick. Everything else, including
 /// any taste for particular numbers, starts neutral and is learned from the
 /// player.
+///
+/// With only two options people show no such reluctance (when asked to make
+/// up coin tosses they repeat about as often as they switch), so a
+/// two-option board starts out neutral.
 const INITIAL_WEIGHTS: [(Feature, f64); 3] = [
     (Feature::Repeat, -0.4),
     (Feature::Recent, -0.3),
     (Feature::Distance, -1.0),
 ];
-/// Confidence in the initial weights, as a precision (inverse variance).
+/// Confidence in the initial weights, as a precision (inverse variance), on
+/// boards of [`SMALL_BOARD`] options or more.
 const PRIOR_PRECISION: f64 = 2.0;
+/// Boards with fewer options than this hold on to the initial weights more
+/// firmly. Each pick from a handful of options says little about each of
+/// the many features, and several features coincide there (with two
+/// options, "on the same side as the last pick" just means "repeat"), so
+/// without a firmer prior the model chases noise for most of a short game.
+const SMALL_BOARD: f64 = 6.0;
+/// How quickly the prior firms up as the board shrinks below
+/// [`SMALL_BOARD`]: the precision grows with `(SMALL_BOARD / n)` to this
+/// power.
+const SMALL_BOARD_EXPONENT: f64 = 2.5;
 /// Old evidence fades by this factor each round, so the model can follow a
 /// player who changes habits.
 const FORGETTING: f64 = 0.97;
@@ -102,6 +124,7 @@ const KEYBOARD_ROWS: [&[u8]; 3] = [b"QWERTYUIOP", b"ASDFGHJKL", b"ZXCVBNM"];
 /// and shared by all options.
 struct Situation {
     last: Option<usize>,
+    before_last: Option<usize>,
     earlier: Vec<usize>,
     guess: Option<usize>,
     popular: Vec<f64>,
@@ -133,6 +156,7 @@ impl Situation {
 
         Self {
             last: picks.last().map(|&p| usize::from(p)),
+            before_last: turn.checked_sub(2).map(|t| usize::from(picks[t])),
             earlier: picks
                 .iter()
                 .rev()
@@ -158,18 +182,27 @@ pub struct Habits {
     weights: Vector,
     /// Inverse covariance of the weights.
     precision: Matrix,
+    /// Precision of the initial weights, which old evidence fades back to.
+    prior_precision: f64,
 }
 
 impl Habits {
     pub fn new(choices: u8) -> Self {
         let mut weights = [0.0; FEATURES];
-        for (feature, w) in INITIAL_WEIGHTS {
-            weights[feature as usize] = w;
+        if choices > 2 {
+            for (feature, w) in INITIAL_WEIGHTS {
+                weights[feature as usize] = w;
+            }
         }
+        let prior_precision = PRIOR_PRECISION
+            * (SMALL_BOARD / f64::from(choices))
+                .max(1.0)
+                .powf(SMALL_BOARD_EXPONENT);
         Self {
             choices: usize::from(choices),
             weights,
-            precision: diagonal(PRIOR_PRECISION),
+            precision: diagonal(prior_precision),
+            prior_precision,
         }
     }
 
@@ -195,6 +228,10 @@ impl Habits {
         if let Some(last) = s.last {
             set(Repeat, flag(last == v));
             set(Side, 4.0 * height(v) * height(last));
+            set(Mirror, flag(v + last + 1 == n));
+            if let Some(before) = s.before_last {
+                set(SameStep, flag(before != last && v + before == 2 * last));
+            }
             set(UpOne, flag(v == last + 1));
             set(DownOne, flag(v + 1 == last));
             set(
@@ -254,7 +291,7 @@ impl Expert for Habits {
                 *cell *= FORGETTING;
             }
             // Fade towards the prior rather than towards nothing.
-            row[i] += (1.0 - FORGETTING) * PRIOR_PRECISION;
+            row[i] += (1.0 - FORGETTING) * self.prior_precision;
         }
         // Add this pick's Fisher information, the covariance of the features
         // under the model: E[f fᵀ] - mean meanᵀ. Most features are zero for
@@ -307,31 +344,6 @@ fn softmax(scores: &mut [f64]) {
     scores.iter_mut().for_each(|s| *s /= total);
 }
 
-/// Solves `a x = b` for a symmetric positive definite `a`, by Cholesky
-/// factorisation.
-fn solve(a: &Matrix, b: &Vector) -> Vector {
-    let mut l = [[0.0; FEATURES]; FEATURES];
-    for i in 0..FEATURES {
-        for j in 0..=i {
-            let sum = a[i][j] - (0..j).map(|k| l[i][k] * l[j][k]).sum::<f64>();
-            l[i][j] = if i == j {
-                sum.max(1e-12).sqrt()
-            } else {
-                sum / l[j][j]
-            };
-        }
-    }
-    let mut y = [0.0; FEATURES];
-    for i in 0..FEATURES {
-        y[i] = (b[i] - (0..i).map(|k| l[i][k] * y[k]).sum::<f64>()) / l[i][i];
-    }
-    let mut x = [0.0; FEATURES];
-    for i in (0..FEATURES).rev() {
-        x[i] = (y[i] - (i + 1..FEATURES).map(|k| l[k][i] * x[k]).sum::<f64>()) / l[i][i];
-    }
-    x
-}
-
 /// The letter `offset` keys to the side of `letter` on the same keyboard row.
 fn key_neighbor(letter: usize, offset: isize) -> Option<usize> {
     let key = b'A' + u8::try_from(letter).ok()?;
@@ -371,9 +383,63 @@ mod tests {
     }
 
     #[test]
+    fn two_options_start_neutral() {
+        // The forecast after one pick, before learning anything from it.
+        let untrained = |choices: u8| {
+            let mut h = History::new(choices);
+            h.record(1, 0);
+            let mut out = vec![0.0; usize::from(choices)];
+            Habits::new(choices).forecast(&h, &mut out);
+            out
+        };
+        let out = untrained(2);
+        assert!(out.iter().all(|&p| (p - 0.5).abs() < 1e-12), "{out:?}");
+        // With more options, the last pick starts out less likely.
+        let out = untrained(3);
+        assert!(out[1] < out[0] && out[1] < out[2], "{out:?}");
+    }
+
+    #[test]
+    fn small_boards_hold_the_prior_more_firmly() {
+        let precision = |n| Habits::new(n).prior_precision;
+        assert_eq!(precision(6), PRIOR_PRECISION);
+        assert_eq!(precision(100), PRIOR_PRECISION);
+        assert!(precision(2) > precision(3) && precision(3) > precision(5));
+        assert!(precision(5) > precision(6));
+    }
+
+    #[test]
     fn learns_to_move_up_one() {
         let picks: Vec<u8> = (0..23).map(|i| (i % 10) as u8).collect();
         assert_eq!(argmax(&play(10, &picks)), 3);
+    }
+
+    #[test]
+    fn learns_to_keep_the_same_step() {
+        // Runs of four picks climbing by two, each from a new start.
+        let picks: Vec<u8> = (0..23).map(|i| (i / 4 % 4 + 2 * (i % 4)) as u8).collect();
+        let out = play(10, &picks);
+        let last = usize::from(*picks.last().unwrap());
+        assert_eq!(argmax(&out), last + 2, "{out:?}");
+    }
+
+    #[test]
+    fn learns_to_mirror() {
+        // Each pick is followed by its reflection: 1 then 10, 4 then 7, ...
+        let starts = [0, 3, 6, 2, 8, 5];
+        let picks: Vec<u8> = (0..31)
+            .map(|i| {
+                let start = starts[i / 2 % starts.len()];
+                if i % 2 == 0 {
+                    start
+                } else {
+                    9 - start
+                }
+            })
+            .collect();
+        let out = play(10, &picks);
+        let last = usize::from(*picks.last().unwrap());
+        assert_eq!(argmax(&out), 9 - last, "{out:?}");
     }
 
     #[test]
@@ -425,20 +491,6 @@ mod tests {
         let out = play(10, &picks);
         // 9 and 2 have gone longest without being picked.
         assert!([9, 2].contains(&argmax(&out)), "{out:?}");
-    }
-
-    #[test]
-    fn solves_linear_systems() {
-        let mut a = diagonal(1.0);
-        a[0][0] = 4.0;
-        a[0][1] = 2.0;
-        a[1][0] = 2.0;
-        a[1][1] = 3.0;
-        let mut b = [0.0; FEATURES];
-        b[0] = 2.0;
-        b[1] = 1.0;
-        let x = solve(&a, &b);
-        assert!((x[0] - 0.5).abs() < 1e-12 && x[1].abs() < 1e-12, "{x:?}");
     }
 
     #[test]

@@ -21,6 +21,7 @@ mod experts;
 mod game;
 mod habits;
 mod history;
+mod linalg;
 mod mixer;
 mod reader;
 mod rng;

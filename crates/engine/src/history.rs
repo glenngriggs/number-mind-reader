@@ -6,6 +6,11 @@ pub struct History {
     choices: u8,
     picks: Vec<u8>,
     guesses: Vec<u8>,
+    /// Every option, most recently picked first. Options never picked keep
+    /// their natural order at the back.
+    by_recency: Vec<u8>,
+    /// For each turn, where its pick stood in `by_recency` just before.
+    recency_ranks: Vec<u8>,
 }
 
 impl History {
@@ -14,6 +19,8 @@ impl History {
             choices,
             picks: Vec::new(),
             guesses: Vec::new(),
+            by_recency: (0..choices).collect(),
+            recency_ranks: Vec::new(),
         }
     }
 
@@ -65,10 +72,29 @@ impl History {
         Some(self.offset(shown, self.picks[turn]))
     }
 
+    /// Every option ordered from most to least recently picked. Options
+    /// never picked come last, lowest first.
+    pub fn by_recency(&self) -> &[u8] {
+        &self.by_recency
+    }
+
+    /// How many other options had been picked more recently than the pick
+    /// on `turn`, at the time it was made. Zero means a repeat.
+    pub fn recency_rank(&self, turn: usize) -> u8 {
+        self.recency_ranks[turn]
+    }
+
     pub(crate) fn record(&mut self, pick: u8, guess: u8) {
         debug_assert!(pick < self.choices && guess < self.choices);
         self.picks.push(pick);
         self.guesses.push(guess);
+        let rank = self
+            .by_recency
+            .iter()
+            .position(|&v| v == pick)
+            .expect("every option is in the recency list");
+        self.recency_ranks.push(rank as u8);
+        self.by_recency[..=rank].rotate_right(1);
     }
 
     fn offset(&self, from: u8, to: u8) -> u8 {
@@ -88,6 +114,17 @@ mod tests {
         h.record(1, 0);
         assert_eq!(h.step(0), None);
         assert_eq!(h.step(1), Some(3));
+    }
+
+    #[test]
+    fn recency_ranks_count_more_recent_options() {
+        let mut h = History::new(4);
+        for pick in [2, 0, 2, 2, 3] {
+            h.record(pick, 0);
+        }
+        let ranks: Vec<u8> = (0..h.len()).map(|t| h.recency_rank(t)).collect();
+        assert_eq!(ranks, [2, 1, 1, 0, 3]);
+        assert_eq!(h.by_recency(), [3, 2, 0, 1]);
     }
 
     #[test]

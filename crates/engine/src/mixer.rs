@@ -14,22 +14,36 @@
 //!
 //! The first expert is the lead: the mix starts out as its forecast, only
 //! lightly tilted by the others, because a game is too short to learn every
-//! weight from nothing. Weights are then learned online by gradient descent
-//! on log-loss, with AdaGrad step sizes: every weight starts out moving
-//! quickly and slows down as it collects evidence. Experts that have nothing
-//! to say (a uniform forecast) produce a zero gradient, so they neither gain
-//! nor lose weight while they wait for enough history.
+//! weight from nothing. Weights are then learned online with a Newton-style
+//! (Laplace) update, like the one [`Habits`](crate::Habits) uses: the
+//! starting weights are a firm prior, and every pick adds its Fisher
+//! information, so each step is scaled by how much evidence there already
+//! is about each weight and about how the experts overlap. Unlike the habit
+//! model, the mixer forgets nothing: a game is short, and its weights
+//! should settle rather than chase the last few rounds. An expert that
+//! has had nothing to say (a uniform forecast) adds no information and
+//! keeps its weight while it waits for enough history.
+//!
+//! On top of the weighted forecasts, the mixer learns a small bias per
+//! option, which soaks up any lean towards particular options that the
+//! experts leave unexplained.
 
-/// Step size for the weight updates.
-const LEARNING_RATE: f64 = 0.05;
-/// Starting value of each weight's running sum of squared gradients. Keeps the
-/// first few steps from being too large when there is very little evidence.
-const GRADIENT_PRIOR: f64 = 10.0;
+use crate::linalg::solve;
+
+/// Confidence in the starting weights, as a precision (inverse variance).
+/// High, because over a game of a few dozen rounds the noise in a freely
+/// learned weight costs more than it gains: the weights should only move
+/// when the evidence keeps pointing the same way.
+const PRIOR_PRECISION: f64 = 100.0;
 /// Probabilities are floored at this before taking logs, so one expert can't
 /// rule a pick out completely.
 const MIN_PROBABILITY: f64 = 1e-3;
+/// Step size for the per-option biases.
+const BIAS_LEARNING_RATE: f64 = 0.05;
+/// Starting value of each bias's running sum of squared gradients.
+const BIAS_GRADIENT_PRIOR: f64 = 1.0;
 /// Starting weight of the lead expert.
-const LEAD_WEIGHT: f64 = 1.0;
+const LEAD_WEIGHT: f64 = 0.7;
 /// Starting weight shared out among all experts, on top of the lead's.
 const SHARED_WEIGHT: f64 = 0.5;
 
@@ -37,9 +51,15 @@ const SHARED_WEIGHT: f64 = 0.5;
 #[derive(Debug, Clone)]
 pub(crate) struct Mixer {
     weights: Vec<f64>,
-    squared_gradients: Vec<f64>,
+    /// Inverse covariance of the weights, lower triangle only.
+    precision: Vec<Vec<f64>>,
     /// Centred log-probabilities of the forecasts last passed to [`Mixer::mix`].
     inputs: Vec<Vec<f64>>,
+    /// A learned log-odds offset per option.
+    biases: Vec<f64>,
+    /// Running sum of each bias's squared gradients (AdaGrad).
+    bias_squared_gradients: Vec<f64>,
+    /// The distribution last returned by [`Mixer::mix`].
     blend: Vec<f64>,
 }
 
@@ -51,8 +71,16 @@ impl Mixer {
         weights[0] += LEAD_WEIGHT;
         Self {
             weights,
-            squared_gradients: vec![GRADIENT_PRIOR; experts],
+            precision: (0..experts)
+                .map(|i| {
+                    let mut row = vec![0.0; i + 1];
+                    row[i] = PRIOR_PRECISION;
+                    row
+                })
+                .collect(),
             inputs: vec![vec![0.0; choices]; experts],
+            biases: vec![0.0; choices],
+            bias_squared_gradients: vec![BIAS_GRADIENT_PRIOR; choices],
             blend: vec![1.0 / choices as f64; choices],
         }
     }
@@ -60,7 +88,7 @@ impl Mixer {
     /// Blends one forecast per expert and returns the combined distribution.
     pub(crate) fn mix(&mut self, forecasts: &[Vec<f64>]) -> &[f64] {
         debug_assert_eq!(forecasts.len(), self.weights.len());
-        self.blend.fill(0.0);
+        self.blend.copy_from_slice(&self.biases);
         for ((forecast, input), weight) in forecasts.iter().zip(&mut self.inputs).zip(&self.weights)
         {
             log_centred(forecast, input);
@@ -74,19 +102,45 @@ impl Mixer {
 
     /// Learns from the actual `pick` after a call to [`Mixer::mix`].
     pub(crate) fn update(&mut self, pick: usize) {
-        for ((input, weight), squared) in self
+        // Each expert's input centred on what the blend expected of it.
+        let centred: Vec<Vec<f64>> = self
             .inputs
             .iter()
-            .zip(&mut self.weights)
-            .zip(&mut self.squared_gradients)
+            .map(|input| {
+                let expected: f64 = input.iter().zip(&self.blend).map(|(s, b)| s * b).sum();
+                input.iter().map(|s| s - expected).collect()
+            })
+            .collect();
+        // Derivative of log blend[pick] with respect to each weight: how much
+        // more the expert backed the actual pick than the blend expected.
+        let gradient: Vec<f64> = centred.iter().map(|c| c[pick]).collect();
+        // This pick's Fisher information: the covariance of the inputs under
+        // the blend.
+        for (i, row) in self.precision.iter_mut().enumerate() {
+            for (j, cell) in row.iter_mut().enumerate() {
+                *cell += centred[i]
+                    .iter()
+                    .zip(&centred[j])
+                    .zip(&self.blend)
+                    .map(|((a, b), p)| p * a * b)
+                    .sum::<f64>();
+            }
+        }
+        let step = solve(&self.precision, &gradient);
+        for (weight, s) in self.weights.iter_mut().zip(step) {
+            *weight += s;
+        }
+        for (option, ((bias, squared), b)) in self
+            .biases
+            .iter_mut()
+            .zip(&mut self.bias_squared_gradients)
+            .zip(&self.blend)
+            .enumerate()
         {
-            // Derivative of log blend[pick] with respect to this weight: how
-            // much more the expert backed the actual pick than it backed the
-            // blend's own expectation.
-            let expected: f64 = input.iter().zip(&self.blend).map(|(s, b)| s * b).sum();
-            let gradient = input[pick] - expected;
+            // Derivative of log blend[pick] with respect to this bias.
+            let gradient = f64::from(u8::from(option == pick)) - b;
             *squared += gradient * gradient;
-            *weight += LEARNING_RATE * gradient / squared.sqrt();
+            *bias += BIAS_LEARNING_RATE * gradient / squared.sqrt();
         }
     }
 
@@ -176,10 +230,21 @@ mod tests {
         }
         let w = mixer.weights().to_vec();
         assert!(w[1] > 2.0 * start[1], "{w:?}");
-        assert!(w[2] < start[2] / 2.0, "{w:?}");
+        assert!(w[2] < start[2] - 0.05, "{w:?}");
         // A uniform forecast carries no information, so its weight never moves.
         assert!((w[0] - start[0]).abs() < 1e-12, "{w:?}");
         let blend = mixer.mix(&[uniform(6), peaked(6, 4, 0.5), peaked(6, 0, 0.5)]);
-        assert!(blend[4] > 2.0 * blend[0], "{blend:?}");
+        assert!(blend[4] > 1.5 * blend[0], "{blend:?}");
+    }
+
+    #[test]
+    fn biases_learn_a_favourite_option() {
+        let mut mixer = Mixer::new(1, 4);
+        for _ in 0..20 {
+            mixer.mix(&[uniform(4)]);
+            mixer.update(2);
+        }
+        let blend = mixer.mix(&[uniform(4)]);
+        assert!(blend[2] > 1.5 * blend[0], "{blend:?}");
     }
 }

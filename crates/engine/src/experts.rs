@@ -39,6 +39,11 @@ pub enum View {
     /// The distance between a pick and the reader's previous guess, which the
     /// player saw right before choosing.
     GuessOffsets,
+    /// How far back in the player's own history the pick reaches: 0 repeats
+    /// the last pick, 1 goes back to the one before it, and so on (a
+    /// move-to-front rank). Catches "never the last few", "keeps coming back
+    /// to the same two" and cycling through a fixed set, whatever the numbers.
+    Recency,
 }
 
 impl View {
@@ -53,6 +58,7 @@ impl View {
             }
             View::Outcomes => Some(u32::from(h.was_hit(turn))),
             View::GuessOffsets => h.bot_offset(turn).map(u32::from),
+            View::Recency => Some(u32::from(h.recency_rank(turn))),
         }
     }
 
@@ -61,6 +67,7 @@ impl View {
             View::Picks => Some(h.picks()[turn]),
             View::Steps | View::Reactions | View::Outcomes => h.step(turn),
             View::GuessOffsets => h.bot_offset(turn),
+            View::Recency => Some(h.recency_rank(turn)),
         }
     }
 
@@ -71,6 +78,7 @@ impl View {
             View::Picks => 0,
             View::Steps | View::Reactions | View::Outcomes => h.last_pick()?,
             View::GuessOffsets => h.last_guess()?,
+            View::Recency => return h.by_recency().get(usize::from(value)).copied(),
         };
         Some(((u16::from(base) + u16::from(value)) % u16::from(h.choices())) as u8)
     }
@@ -78,27 +86,26 @@ impl View {
 
 /// Recent occurrences count a little more than old ones.
 const RECENCY_DECAY: f64 = 0.97;
-/// Pseudo-count per option for the context-free (order zero) counts, so
-/// unseen outcomes keep some probability. See [`prior_strength`].
+/// Pseudo-count per option, so unseen outcomes keep some probability. See
+/// [`prior_strength`].
 const SMOOTHING: f64 = 0.4;
-/// Boards bigger than this get less smoothing per option.
-const SMOOTHING_BOARD: f64 = 10.0;
+/// Cap on the pseudo-counts spread over the whole board, so that on a big
+/// board a player's favourites can still stand out within one game.
+const MAX_TOTAL_SMOOTHING: f64 = 20.0;
 /// How many rounds the short-memory counts look back.
 const RECENT_ROUNDS: usize = 6;
-/// How much evidence a longer context needs before it outweighs the shorter
-/// one it extends, in (decayed) occurrences.
-const BACKOFF: f64 = 0.5;
 
-/// A variable-order context model over one [`View`].
+/// A fixed-order context model over one [`View`].
 ///
-/// Finds every earlier place in the game where the last few symbols
-/// appeared, and counts what came next. Contexts of every length up to
-/// `order` are blended from the shortest up, in the spirit of PPM and
-/// interpolated smoothing: each longer context starts from the forecast of
-/// the shorter one and moves away from it as its own evidence builds up. A
-/// context seen once only nudges the forecast, one seen many times
-/// dominates, and one never seen before changes nothing. Order zero just
-/// counts how often each target value shows up.
+/// Finds every earlier place in the game where the last `order` symbols
+/// appeared, and counts what came next. Order zero just counts how often
+/// each target value shows up.
+///
+/// A context that has never come up before gives an even forecast, which
+/// the mixer reads as "nothing to say". That keeps each order's voice
+/// separate: rather than one model quietly falling back on shorter
+/// contexts, the panel has one model per order and the mixer learns which
+/// of them reads this player.
 #[derive(Debug, Clone)]
 pub struct ContextModel {
     view: View,
@@ -107,7 +114,7 @@ pub struct ContextModel {
 }
 
 impl ContextModel {
-    /// Looks at up to `order` previous symbols, over the whole game.
+    /// Looks at the `order` previous symbols, over the whole game.
     pub fn new(view: View, order: usize) -> Self {
         Self {
             view,
@@ -126,75 +133,86 @@ impl ContextModel {
         }
     }
 
-    /// Decayed counts of what followed the current context, for every
-    /// context length from 0 to `order` (fewer early in the game).
-    fn counts(&self, h: &History) -> Vec<Vec<f64>> {
+    /// Decayed counts of what followed the current context, or `None`
+    /// while there is no full context yet.
+    fn counts(&self, h: &History) -> Option<Vec<f64>> {
         let now = h.len();
         // The current context, most recent symbol first. Stops early if the
         // view has no symbol for a turn (the first offset, say).
         let context: Vec<u32> = (1..=self.order)
             .map_while(|back| self.view.symbol(h, now.checked_sub(back)?))
             .collect();
+        if context.len() < self.order {
+            return None;
+        }
 
-        let mut counts = vec![vec![0.0; usize::from(h.choices())]; context.len() + 1];
+        let mut counts = vec![0.0; usize::from(h.choices())];
         let first = self.window.map_or(0, |w| now.saturating_sub(w));
         let mut weight = 1.0;
         for turn in (first..now).rev() {
             if let Some(target) = self.view.target(h, turn) {
-                // How many of the symbols before `turn` match the context.
-                let matched = context
-                    .iter()
-                    .enumerate()
-                    .take_while(|&(i, &symbol)| {
-                        turn.checked_sub(i + 1)
-                            .is_some_and(|t| self.view.symbol(h, t) == Some(symbol))
-                    })
-                    .count();
-                for row in &mut counts[..=matched] {
-                    row[usize::from(target)] += weight;
+                let matches = context.iter().enumerate().all(|(i, &symbol)| {
+                    turn.checked_sub(i + 1)
+                        .is_some_and(|t| self.view.symbol(h, t) == Some(symbol))
+                });
+                if matches {
+                    counts[usize::from(target)] += weight;
                 }
             }
             weight *= RECENCY_DECAY;
         }
-        counts
+        Some(counts)
     }
 }
 
 impl Expert for ContextModel {
     fn name(&self) -> String {
-        let name = match (self.view, self.order) {
-            (View::Picks, 0) => "Your favorite picks",
-            (View::Picks, 1) => "Which pick follows which",
-            (View::Picks, _) => "Patterns in your picks",
+        let k = self.order;
+        let name = match (self.view, k) {
+            (View::Picks, 0) => "Your favorite picks".to_string(),
+            (View::Picks, 1) => "Which pick follows which".to_string(),
+            (View::Picks, _) => format!("What follows {}", your_last(k, "pick", "picks")),
             // With no context, outcomes and reactions are plain step counts.
-            (View::Steps | View::Reactions | View::Outcomes, 0) => "How far you jump",
-            (View::Steps, _) => "Patterns in how far you jump",
-            (View::Reactions, _) => "How you react to hits and misses",
-            (View::Outcomes, _) => "Whether you were just caught",
-            (View::GuessOffsets, 0) => "How you react to the computer's guess",
-            (View::GuessOffsets, _) => "Patterns in how you react to the computer's guess",
+            (View::Steps | View::Reactions | View::Outcomes, 0) => "How far you jump".to_string(),
+            (View::Steps, _) => format!("How far you jump after {}", your_last(k, "jump", "jumps")),
+            (View::Reactions, 1) => "How you react to hits and misses".to_string(),
+            (View::Reactions, _) => format!(
+                "How you react to hits and misses over {}",
+                your_last(k, "turn", "turns")
+            ),
+            (View::Outcomes, 1) => "Whether you were just caught".to_string(),
+            (View::Outcomes, _) => {
+                format!(
+                    "Whether you were caught on {}",
+                    your_last(k, "turn", "turns")
+                )
+            }
+            (View::GuessOffsets, 0) => "How you react to the computer's guess".to_string(),
+            (View::GuessOffsets, _) => {
+                "Patterns in how you react to the computer's guess".to_string()
+            }
+            (View::Recency, 0) => "How far back you go in your recent picks".to_string(),
+            (View::Recency, _) => "Patterns in how far back you go".to_string(),
         };
         match self.window {
             Some(_) => format!("{name} lately"),
-            None => name.to_string(),
+            None => name,
         }
     }
 
     fn forecast(&self, h: &History, out: &mut [f64]) {
+        let Some(counts) = self.counts(h) else {
+            return fill_uniform(out);
+        };
         let n = out.len();
-        let mut blend = vec![1.0 / n as f64; n];
-        for (k, row) in self.counts(h).iter().enumerate() {
-            let strength = if k == 0 { prior_strength(n) } else { BACKOFF };
-            let total = row.iter().sum::<f64>() + strength;
-            for (b, count) in blend.iter_mut().zip(row) {
-                *b = (count + strength * *b) / total;
-            }
-        }
-        for (value, p) in blend.iter().enumerate() {
+        let even = 1.0 / n as f64;
+        let strength = prior_strength(n);
+        let total = counts.iter().sum::<f64>() + strength;
+        for (value, count) in counts.iter().enumerate() {
             let Some(pick) = self.view.resolve(h, value as u8) else {
                 return fill_uniform(out);
             };
-            out[usize::from(pick)] = *p;
+            out[usize::from(pick)] = (count + strength * even) / total;
         }
     }
 }
@@ -348,41 +366,56 @@ impl Expert for Cycle {
 /// - the urge to use every option equally often. The most overdue pick is a
 ///   sharp bet that needs no learning and is hard to beat against people who
 ///   cycle through every option;
+/// - how far back into their own recent picks the player tends to reach;
 /// - personal loops, repeating sequences, and patterns in the player's moves
-///   and in how they react to hits and misses.
-///
-/// The context models blend every context length up to their order, so one
-/// model per view covers the shorter contexts too.
+///   and in how they react to hits and misses, with one context model per
+///   context length.
 pub(crate) fn default_panel(choices: u8) -> Vec<Box<dyn Expert>> {
-    vec![
+    let mut panel: Vec<Box<dyn Expert>> = vec![
         Box::new(Habits::new(choices)),
         Box::new(ContextModel::new(View::Picks, 0).within(RECENT_ROUNDS)),
         Box::new(ContextModel::new(View::Picks, 0)),
         Box::new(ContextModel::new(View::Steps, 0).within(RECENT_ROUNDS)),
         Box::new(ContextModel::new(View::Steps, 0)),
         Box::new(ContextModel::new(View::GuessOffsets, 0)),
-        Box::new(ContextModel::new(View::GuessOffsets, 1)),
-        Box::new(ContextModel::new(View::Outcomes, 1)),
         Box::new(Staleness::new(1.0)),
         Box::new(Staleness::new(3.0)),
         Box::new(Underused::new(1.0)),
+        Box::new(ContextModel::new(View::Recency, 0)),
         Box::new(Cycle::new(8)),
-        Box::new(ContextModel::new(View::Picks, 1)),
-        Box::new(ContextModel::new(View::Picks, 4)),
-        Box::new(ContextModel::new(View::Steps, 3)),
-        Box::new(ContextModel::new(View::Reactions, 2)),
-    ]
+    ];
+    let orders = [
+        (View::Picks, 3),
+        (View::Steps, 2),
+        (View::Reactions, 1),
+        (View::Outcomes, 2),
+    ];
+    for (view, longest) in orders {
+        for order in 1..=longest {
+            panel.push(Box::new(ContextModel::new(view, order)));
+        }
+    }
+    panel
 }
 
-/// Total pseudo-count of the context-free counts on a board of `n` options.
-///
-/// Up to [`SMOOTHING_BOARD`] options it is [`SMOOTHING`] per option. Beyond
-/// that it only grows with the square root of the board size, otherwise a
-/// player's favourites on a big board would stay buried under the
-/// pseudo-counts of the many options they never touch.
+/// Total pseudo-count of the counts on a board of `n` options:
+/// [`SMOOTHING`] per option, up to [`MAX_TOTAL_SMOOTHING`].
 fn prior_strength(n: usize) -> f64 {
-    let n = n as f64;
-    SMOOTHING * n * (SMOOTHING_BOARD / n).min(1.0).sqrt()
+    (SMOOTHING * n as f64).min(MAX_TOTAL_SMOOTHING)
+}
+
+/// "your last pick", "your last three picks", ...
+fn your_last(k: usize, one: &str, many: &str) -> String {
+    let count = match k {
+        1 => return format!("your last {one}"),
+        2 => "two",
+        3 => "three",
+        4 => "four",
+        5 => "five",
+        6 => "six",
+        _ => "few",
+    };
+    format!("your last {count} {many}")
 }
 
 fn fill_uniform(out: &mut [f64]) {
@@ -450,12 +483,12 @@ mod tests {
     }
 
     #[test]
-    fn short_contexts_back_off_to_shorter_ones() {
-        // The context "4" has never been followed by anything, so the
-        // model falls back on plain frequency, where 1 leads.
+    fn unseen_contexts_have_nothing_to_say() {
+        // The context "1, 4" has never come up before, so the model gives an
+        // even forecast rather than guessing.
         let h = history(10, &[1, 2, 1, 3, 1, 4]);
-        let model = ContextModel::new(View::Picks, 2);
-        assert_eq!(argmax(&forecast(&model, &h)), 1);
+        let out = forecast(&ContextModel::new(View::Picks, 2), &h);
+        assert!(out.iter().all(|&p| (p - 0.1).abs() < 1e-12), "{out:?}");
     }
 
     #[test]
@@ -544,10 +577,8 @@ mod tests {
     #[test]
     fn big_boards_get_less_smoothing_per_option() {
         assert!((prior_strength(5) - 5.0 * SMOOTHING).abs() < 1e-12);
-        assert!((prior_strength(10) - 10.0 * SMOOTHING).abs() < 1e-12);
-        let per_option = |n: usize| prior_strength(n) / n as f64;
-        assert!(per_option(100) < per_option(20));
-        assert!(per_option(20) < SMOOTHING);
+        assert!((prior_strength(26) - 26.0 * SMOOTHING).abs() < 1e-12);
+        assert!((prior_strength(100) - MAX_TOTAL_SMOOTHING).abs() < 1e-12);
     }
 
     #[test]
@@ -557,6 +588,14 @@ mod tests {
         let out = forecast(&ContextModel::new(View::Picks, 0), &h);
         assert_eq!(argmax(&out), 42);
         assert!(out[42] > 0.1, "{}", out[42]);
+    }
+
+    #[test]
+    fn recency_model_learns_to_go_back_two() {
+        // Always returns to the pick before last: 1, 5, 1, 5, ...
+        let h = history(10, &[1, 5, 1, 5, 1, 5, 1]);
+        let out = forecast(&ContextModel::new(View::Recency, 0), &h);
+        assert_eq!(argmax(&out), 5);
     }
 
     #[test]
