@@ -87,10 +87,14 @@ impl Keys {
             return KeyResult::Ignored;
         };
 
-        let mut typed = self.typed * 10 + d;
+        let typed = self.typed * 10 + d;
         if typed > max {
-            // Too big to be a continuation, so start a new number.
-            typed = d;
+            // Too big to be a continuation, so the number typed so far is
+            // finished and this digit starts the next one.
+            let finished = self.typed;
+            self.typed = d;
+            self.typed_at = now;
+            return KeyResult::Pick(finished as u8);
         }
         if typed == 0 {
             self.clear();
@@ -163,7 +167,7 @@ mod tests {
         );
         assert_eq!(
             press_all(Mode::Numbers(20), &["2", "5"]),
-            [Pending, Pick(5)]
+            [Pending, Pick(2)]
         );
         assert_eq!(
             press_all(Mode::Numbers(20), &["1", "Enter"]),
@@ -186,6 +190,17 @@ mod tests {
             press_all(Mode::Numbers(100), &["0", "7", "Enter"]),
             [Pending, Pending, Pick(7)]
         );
+    }
+
+    #[test]
+    fn overflowing_digit_starts_the_next_number() {
+        let mut keys = Keys::default();
+        let mode = Mode::Numbers(100);
+        assert_eq!(keys.press(mode, "1", 0.0), KeyResult::Pending);
+        assert_eq!(keys.press(mode, "0", 0.0), KeyResult::Pending);
+        assert_eq!(keys.press(mode, "3", 0.0), KeyResult::Pick(10));
+        assert_eq!(keys.pending(), Some(3));
+        assert_eq!(keys.press(mode, "5", 0.0), KeyResult::Pick(35));
     }
 
     #[test]

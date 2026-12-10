@@ -39,12 +39,18 @@ impl App {
         self.render();
     }
 
+    /// Plays a pick. Doesn't touch the keyboard state, because a key press
+    /// can finish one number and start the next.
     fn pick(&mut self, choice: u8) {
-        self.keys.clear();
         if self.game.play(choice).is_ok() {
             self.last_tick = js_sys::Date::now();
         }
         self.render();
+    }
+
+    fn click(&mut self, choice: u8) {
+        self.keys.clear();
+        self.pick(choice);
     }
 
     fn key(&mut self, key: &str) -> bool {
@@ -69,8 +75,11 @@ impl App {
         let elapsed = (now - self.last_tick).max(0.0) as u32;
         self.last_tick = now;
         let before = self.game.seconds_left();
-        if self.game.advance(elapsed).is_some() || self.game.seconds_left() != before {
+        let timed_out = self.game.advance(elapsed).is_some();
+        if timed_out {
             self.keys.clear();
+        }
+        if timed_out || self.game.seconds_left() != before {
             self.render();
         }
     }
@@ -99,7 +108,7 @@ pub fn start() -> Result<(), JsValue> {
 
     on(&pad, "click", &app, |app, event: Event| {
         if let Some(choice) = clicked_choice(&event) {
-            app.pick(choice);
+            app.click(choice);
         }
     })?;
 

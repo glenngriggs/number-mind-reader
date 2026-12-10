@@ -48,11 +48,11 @@
         <span class="you">You <strong id="score-you">0</strong></span>
         <span class="computer">Computer <strong id="score-computer">0</strong></span>
       </p>
-      <p class="goal">First to <span id="target">45</span> points</p>
+      <p class="goal">You need <span id="goal-you">42</span> to win. The computer needs <span id="goal-computer">5</span>.</p>
 
       <div id="pad" class="pad"></div>
 
-      <p id="last" class="last">Loading...</p>
+      <p id="last" class="last" aria-live="polite">Loading...</p>
       <button id="restart" class="restart" type="button">Restart</button>
       <p id="stats" class="stats"></p>
 
@@ -73,11 +73,11 @@
       <ul>
         <li id="rule-pick">Each round, pick a number from 1 to 10. Click it, or type it on your keyboard (0 is 10).</li>
         <li>The computer locks in its guess before you pick. You only see it afterwards.</li>
-        <li>If the computer guessed right, it gets <span id="rule-per-hit">9 points</span>. If it guessed wrong, you get 1 point.</li>
-        <li>First to <span id="rule-target">45</span> points wins. You can see every guess the computer made in the table under the game.</li>
-        <li>You have 5 seconds for each pick. If you run out of time, the computer gets the points.</li>
+        <li>If the computer's guess matches your pick, it gets a point. If not, you get a point.</li>
+        <li>You win when you reach <span id="rule-you">42</span> points. The computer wins when it reaches <span id="rule-computer">5</span>. Every guess it made shows up in the table under the game.</li>
+        <li>You have <span id="rule-seconds">5</span> seconds for each pick. If you run out of time, you lose a point.</li>
       </ul>
-      <p>The points are balanced so that random guessing is an even match. If you're winning, you're being unpredictable. In 1 to 100, one correct guess is enough for the computer to win.</p>
+      <p>The targets are set so that if you picked at random, you'd have about an even chance of winning. If you're winning, you're being unpredictable. In 1 to 100, one correct guess is enough for the computer.</p>
 
       <h2>How it works</h2>
       <p>

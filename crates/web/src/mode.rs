@@ -42,11 +42,21 @@ impl Mode {
         }
     }
 
-    /// Label for a choice in the middle of a sentence.
-    pub fn spoken(self, choice: u8) -> String {
+    /// One line saying what happened in a round.
+    pub fn describe_round(self, pick: u8, guess: u8) -> String {
+        let caught = if pick == guess { " Got you." } else { "" };
         match self {
-            Mode::LeftRight => self.label(choice).to_lowercase(),
-            _ => self.label(choice),
+            // "Guessed right" would read as "guessed correctly", so say "called".
+            Mode::LeftRight => format!(
+                "You went {}. The computer called {}.{caught}",
+                self.label(pick).to_lowercase(),
+                self.label(guess).to_lowercase()
+            ),
+            _ => format!(
+                "You picked {}. The computer guessed {}.{caught}",
+                self.label(pick),
+                self.label(guess)
+            ),
         }
     }
 
@@ -101,10 +111,21 @@ mod tests {
     #[test]
     fn labels() {
         assert_eq!(Mode::LeftRight.label(1), "Left");
-        assert_eq!(Mode::LeftRight.spoken(2), "right");
         assert_eq!(Mode::Letters.label(1), "A");
         assert_eq!(Mode::Letters.label(26), "Z");
         assert_eq!(Mode::Numbers(100).label(42), "42");
+    }
+
+    #[test]
+    fn round_descriptions() {
+        assert_eq!(
+            Mode::LeftRight.describe_round(1, 2),
+            "You went left. The computer called right."
+        );
+        assert_eq!(
+            Mode::Numbers(10).describe_round(7, 7),
+            "You picked 7. The computer guessed 7. Got you."
+        );
     }
 
     #[test]

@@ -18,14 +18,16 @@ pub struct Page {
     clock_label: Element,
     score_you: Element,
     score_computer: Element,
-    target: Element,
+    goal_you: Element,
+    goal_computer: Element,
     last: Element,
     stats: Element,
     history: Element,
     history_rows: Element,
     rule_pick: Element,
-    rule_per_hit: Element,
-    rule_target: Element,
+    rule_you: Element,
+    rule_computer: Element,
+    rule_seconds: Element,
     buttons: Vec<Element>,
     rows_shown: usize,
 }
@@ -49,14 +51,16 @@ impl Page {
             clock_label: get("clock-label")?,
             score_you: get("score-you")?,
             score_computer: get("score-computer")?,
-            target: get("target")?,
+            goal_you: get("goal-you")?,
+            goal_computer: get("goal-computer")?,
             last: get("last")?,
             stats: get("stats")?,
             history: get("history")?,
             history_rows: get("history-rows")?,
             rule_pick: get("rule-pick")?,
-            rule_per_hit: get("rule-per-hit")?,
-            rule_target: get("rule-target")?,
+            rule_you: get("rule-you")?,
+            rule_computer: get("rule-computer")?,
+            rule_seconds: get("rule-seconds")?,
             buttons: Vec::new(),
             rows_shown: 0,
         })
@@ -111,19 +115,27 @@ impl Page {
 
     pub fn render(&mut self, game: &Game, mode: Mode, typing: Option<u8>) {
         let rules = game.rules();
-        let target = rules.target();
+        let (you, computer) = (game.player_points(), game.computer_points());
+        let (you_need, computer_needs) = (rules.player_target(), rules.computer_target());
 
-        // Each side can fill half the ring: you clockwise from the top, the
-        // computer counter-clockwise. They meet at the bottom.
-        let share = |points: u32| f64::from(points.min(target)) / f64::from(target) * 50.0;
-        set_arc(&self.ring_you, share(game.player_points()), false);
-        set_arc(&self.ring_computer, share(game.computer_points()), true);
+        // Each side fills half the ring as it closes in on its target: you
+        // clockwise from the top, the computer counter-clockwise.
+        let share =
+            |points: u32, target: u32| f64::from(points.min(target)) / f64::from(target) * 50.0;
+        set_arc(&self.ring_you, share(you, you_need), false);
+        set_arc(&self.ring_computer, share(computer, computer_needs), true);
 
-        set_text(&self.score_you, &game.player_points().to_string());
-        set_text(&self.score_computer, &game.computer_points().to_string());
-        set_text(&self.target, &target.to_string());
-        set_text(&self.rule_per_hit, &points(rules.points_per_hit()));
-        set_text(&self.rule_target, &target.to_string());
+        set_text(&self.score_you, &you.to_string());
+        set_text(&self.score_computer, &computer.to_string());
+        for (element, value) in [
+            (&self.goal_you, you_need),
+            (&self.goal_computer, computer_needs),
+            (&self.rule_you, you_need),
+            (&self.rule_computer, computer_needs),
+            (&self.rule_seconds, rules.turn_seconds()),
+        ] {
+            set_text(element, &value.to_string());
+        }
 
         let over = game.status().is_over();
         let _ = self.board.class_list().toggle_with_force("over", over);
@@ -181,7 +193,7 @@ impl Page {
                     let _ = row.append_child(&cell);
                 }
             }
-            if turn.computer_scored() {
+            if turn.is_hit() {
                 row.set_class_name("caught");
             }
             let _ = self.history_rows.prepend_with_node_1(&row);
@@ -196,18 +208,8 @@ impl Page {
 fn describe_turn(game: &Game, mode: Mode) -> String {
     match game.last_turn() {
         None => "Make your first pick to start.".to_string(),
-        Some(Turn::Picked { pick, guess }) => {
-            let caught = if pick == guess { " Got you." } else { "" };
-            format!(
-                "You picked {}. The computer guessed {}.{caught}",
-                mode.spoken(pick),
-                mode.spoken(guess)
-            )
-        }
-        Some(Turn::TimedOut) => format!(
-            "Too slow. The computer gets {}.",
-            points(game.rules().points_per_hit())
-        ),
+        Some(Turn::Picked { pick, guess }) => mode.describe_round(pick, guess),
+        Some(Turn::TimedOut) => "Too slow. You lose a point.".to_string(),
     }
 }
 
@@ -228,14 +230,6 @@ fn describe_stats(game: &Game) -> String {
         text.push_str(&format!(" Best predictor right now: {leader}."));
     }
     text
-}
-
-fn points(n: u32) -> String {
-    if n == 1 {
-        "1 point".to_string()
-    } else {
-        format!("{n} points")
-    }
 }
 
 /// Draws an arc covering `percent` of a ring with `pathLength="100"`.
