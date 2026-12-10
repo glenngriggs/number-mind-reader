@@ -16,6 +16,15 @@
       document.getElementById("last").textContent =
         "The game didn't load. Try refreshing the page.";
     });
+
+    // Show the "Rules" arrow only while the rules are still out of sight.
+    const more = document.querySelector(".more");
+    const rules = document.getElementById("rules");
+    const update = () => more.classList.toggle("gone",
+      scrollY > 10 || rules.getBoundingClientRect().top < innerHeight * 0.8);
+    addEventListener("scroll", update, { passive: true });
+    addEventListener("resize", update);
+    update();
   </script>
 </head>
 <body>
@@ -71,7 +80,7 @@
       <noscript><p>This game needs JavaScript and WebAssembly turned on.</p></noscript>
     </section>
 
-    <section class="about">
+    <section id="rules" class="about">
       <h2>Rules</h2>
       <ul>
         <li id="rule-pick">Each round, pick a number from 1 to 10. Click it, or type it on your keyboard (0 is 10).</li>
@@ -106,6 +115,10 @@
       </p>
     </section>
   </main>
+
+  <a class="more" href="#rules">Rules
+    <svg viewBox="0 0 12 8" aria-hidden="true"><path d="M1 1.5l5 5 5-5"></path></svg>
+  </a>
 
   <footer>
     <p>Written in Rust. <a href="https://github.com/glenngriggs/number-mind-reader">Source on GitHub</a>.</p>

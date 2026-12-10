@@ -12,6 +12,10 @@
   box-sizing: border-box;
 }
 
+html {
+  scroll-behavior: smooth;
+}
+
 body {
   margin: 0;
   background: #fff;
@@ -264,10 +268,57 @@ a {
 
 .stats {
   max-width: 30rem;
-  min-height: 3.3em;
   margin: 1.25rem 0 0;
   color: var(--muted);
   font-size: 0.9rem;
+}
+
+.stats:empty {
+  display: none;
+}
+
+/* Link down to the rules, in the corner opposite the mode menu */
+
+.more {
+  position: fixed;
+  right: 1.25rem;
+  bottom: 1rem;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.3rem 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: #fff;
+  color: var(--muted);
+  font-size: 0.85rem;
+  text-decoration: none;
+  transition: opacity 0.3s ease, border-color 0.15s ease;
+}
+
+.more svg {
+  width: 12px;
+  height: 8px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 0.15s ease;
+}
+
+.more:hover {
+  border-color: #999;
+  color: var(--heading);
+}
+
+.more:hover svg {
+  transform: translateY(2px);
+}
+
+.more.gone {
+  opacity: 0;
+  pointer-events: none;
 }
 
 /* History */
@@ -326,6 +377,11 @@ a {
 
 .about {
   padding-bottom: 1rem;
+  scroll-margin-top: 1rem;
+}
+
+.about h2:first-child {
+  margin-top: 1.5rem;
 }
 
 .about ul {
@@ -361,5 +417,9 @@ footer {
 
   .pad.dense button {
     font-size: 0.75rem;
+  }
+
+  .more {
+    display: none;
   }
 }
