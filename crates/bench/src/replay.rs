@@ -38,6 +38,9 @@ fn parse(text: &str, label: &str) -> Result<Dataset, String> {
                 if n < 2 {
                     return Err(fail("n must be at least 2"));
                 }
+                if choices.is_some_and(|c| c != n) {
+                    return Err(fail("a file can only have one n"));
+                }
                 choices = Some(n);
             }
             continue;

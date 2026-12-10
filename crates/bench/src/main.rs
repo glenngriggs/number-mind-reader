@@ -2,7 +2,9 @@
 //!
 //! Plays full games (same rules as the site, minus the clock) against every
 //! simulated player in every mode, and prints the computer's hit rate and
-//! win rate. Everything is seeded, so runs are repeatable.
+//! win rate. There are two sets of players with different habits (set A in
+//! `players.rs`, set B in `more_players.rs`); a change to the predictor
+//! should help on both. Everything is seeded, so runs are repeatable.
 //!
 //!   cargo run --release -p bench                  # all modes
 //!   cargo run --release -p bench -- --mode 10     # one mode
@@ -11,8 +13,9 @@
 //! With `--data <file>` (repeatable) it instead replays recorded human
 //! sequences against the predictor; see `replay.rs` for the file format.
 //!
-//!   cargo run --release -p bench -- --data humans.txt
+//!   cargo run --release -p bench -- --data crates/bench/data/digits_1_to_9.txt
 
+mod more_players;
 mod players;
 mod replay;
 
@@ -96,46 +99,56 @@ fn main() {
     for &n in &options.modes {
         let chance = 1.0 / f64::from(n);
         println!("\n{n} choices (chance {:.1}%)", chance * 100.0);
-        println!("  {:<15} {:>8} {:>10}", "player", "hit rate", "computer");
-        println!("  {:<15} {:>8} {:>10}", "", "", "wins");
-
-        let mut lifts = Vec::new();
-        let mut wins = Vec::new();
-        for (p, (name, factory)) in players::roster(n).into_iter().enumerate() {
-            let mut tally = Tally::default();
-            for g in 0..options.games {
-                let seed = (u64::from(n) << 40) ^ ((p as u64) << 24) ^ g as u64;
-                let (rounds, hits, won) = play(n, factory, seed);
-                tally.rounds += rounds;
-                tally.hits += hits;
-                tally.games += 1;
-                tally.computer_wins += usize::from(won);
+        let sets = [("A", players::roster(n)), ("B", more_players::roster())];
+        let mut row = Vec::new();
+        for (s, (set, roster)) in sets.into_iter().enumerate() {
+            println!("  set {set:<11} {:>8} {:>10}", "hit rate", "computer");
+            println!("  {:<15} {:>8} {:>10}", "", "", "wins");
+            let mut lifts = Vec::new();
+            let mut wins = Vec::new();
+            for (p, (name, factory)) in roster.into_iter().enumerate() {
+                let mut tally = Tally::default();
+                for g in 0..options.games {
+                    let seed =
+                        (u64::from(n) << 40) ^ ((s as u64) << 32) ^ ((p as u64) << 24) ^ g as u64;
+                    let (rounds, hits, won) = play(n, factory, seed);
+                    tally.rounds += rounds;
+                    tally.hits += hits;
+                    tally.games += 1;
+                    tally.computer_wins += usize::from(won);
+                }
+                total_rounds += tally.rounds;
+                println!(
+                    "  {:<15} {:>7.1}% {:>9.1}%",
+                    name,
+                    tally.hit_rate() * 100.0,
+                    tally.win_rate() * 100.0
+                );
+                if name != "random" {
+                    lifts.push(tally.hit_rate() / chance);
+                    wins.push(tally.win_rate());
+                }
             }
-            total_rounds += tally.rounds;
+            // Geometric mean, so one very predictable player can't dominate.
+            let lift = (lifts.iter().map(|l| l.ln()).sum::<f64>() / lifts.len() as f64).exp();
+            let win = wins.iter().sum::<f64>() / wins.len() as f64;
             println!(
-                "  {:<15} {:>7.1}% {:>9.1}%",
-                name,
-                tally.hit_rate() * 100.0,
-                tally.win_rate() * 100.0
+                "  score: {lift:.3}x chance, computer wins {:.1}% (non-random players)\n",
+                win * 100.0
             );
-            if name != "random" {
-                lifts.push(tally.hit_rate() / chance);
-                wins.push(tally.win_rate());
-            }
+            row.push((lift, win));
         }
-        // Geometric mean, so one very predictable player can't dominate.
-        let lift = (lifts.iter().map(|l| l.ln()).sum::<f64>() / lifts.len() as f64).exp();
-        let win = wins.iter().sum::<f64>() / wins.len() as f64;
-        println!(
-            "  score: {lift:.3}x chance, computer wins {:.1}% (non-random players)",
-            win * 100.0
-        );
-        scores.push((n, lift, win));
+        scores.push((n, row));
     }
 
-    println!("\nsummary (geometric mean hit-rate lift over chance, mean computer win rate)");
-    for (n, lift, win) in &scores {
-        println!("  {n:>3} choices: {lift:.3}x  {:.1}%", win * 100.0);
+    println!("summary (geometric mean hit-rate lift over chance, mean computer win rate)");
+    println!("  {:>11}  {:>15}  {:>15}", "", "set A", "set B");
+    for (n, row) in &scores {
+        print!("  {n:>3} choices:");
+        for (lift, win) in row {
+            print!("  {lift:>6.3}x {:>5.1}%", win * 100.0);
+        }
+        println!();
     }
     let elapsed = started.elapsed();
     println!(
