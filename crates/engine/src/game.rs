@@ -1,5 +1,6 @@
 use std::fmt;
 
+use crate::history::History;
 use crate::reader::MindReader;
 
 pub const MIN_CHOICES: u8 = 2;
@@ -213,6 +214,11 @@ impl Game {
     /// Every turn so far, oldest first, including timeouts.
     pub fn turns(&self) -> &[Turn] {
         &self.turns
+    }
+
+    /// Picks and guesses so far, zero-based.
+    pub fn history(&self) -> &History {
+        self.reader.history()
     }
 
     /// Rounds where the player actually picked a number.

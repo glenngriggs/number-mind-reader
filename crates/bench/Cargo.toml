@@ -1,0 +1,11 @@
+[package]
+name = "bench"
+description = "Plays the mind reader against simulated players and reports how well it does."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+mind-reader = { path = "../engine" }
